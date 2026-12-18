@@ -153,22 +153,38 @@ def concentrazione(tempi_giorni, parametri: m.ParametriPK,
     Al momento esatto di inizio di un'infusione la formula dà il valore
     PRIMA dell'infusione (la concentrazione minima, o "valle").
     """
-    t = np.atleast_1d(np.asarray(tempi_giorni, dtype=float))
-    alfa, beta = m.costanti_di_velocita(parametri)
-    k21 = parametri.Q / parametri.V2
-    a = (alfa - k21) / (parametri.V1 * (alfa - beta))
-    b = (k21 - beta) / (parametri.V1 * (alfa - beta))
+    return concentrazione_molti(tempi_giorni, parametri.CL, parametri.V1, parametri.V2,
+                                parametri.Q, dosi, durata_infusione)[0]
 
-    c = np.zeros_like(t)
+
+def concentrazione_molti(tempi_giorni, CL, V1, V2: float, Q: float,
+                         dosi: list[tuple[float, float]],
+                         durata_infusione: float = m.DURATA_INFUSIONE_GIORNI) -> np.ndarray:
+    """
+    Stessa formula di `concentrazione`, per molti pazienti insieme: CL e V1
+    sono elenchi (un valore per paziente), V2 e Q numeri. Restituisce una
+    tabella con una riga per paziente e una colonna per tempo. Serve per
+    l'intervallo di previsione, che richiede centinaia di curve.
+    """
+    t = np.atleast_1d(np.asarray(tempi_giorni, dtype=float))[np.newaxis, :]   # 1 x tempi
+    CL = np.atleast_1d(np.asarray(CL, dtype=float))[:, np.newaxis]           # pazienti x 1
+    V1 = np.atleast_1d(np.asarray(V1, dtype=float))[:, np.newaxis]
+    k10, k12, k21 = CL / V1, Q / V1, Q / V2
+    somma = k10 + k12 + k21
+    alfa = (somma + np.sqrt(somma ** 2 - 4 * k10 * k21)) / 2  # come in modello.costanti_di_velocita
+    beta = k10 * k21 / alfa
+    a = (alfa - k21) / (V1 * (alfa - beta))
+    b = (k21 - beta) / (V1 * (alfa - beta))
+
+    c = np.zeros((CL.shape[0], t.shape[1]))
     for giorno_dose, dose_mg in dosi:
-        d = t - giorno_dose        # tempo trascorso dall'inizio di questa infusione
-        attivo = d > 0             # prima dell'infusione il suo contributo è zero
-        d = d[attivo]
+        # Tempo dall'inizio di questa infusione; prima dell'infusione vale 0 e il
+        # contributo della dose risulta esattamente zero.
+        d = np.maximum(t - giorno_dose, 0.0)
         s = np.minimum(d, durata_infusione)
         velocita = dose_mg / durata_infusione  # mg/giorno
-        c[attivo] += velocita * (
-            a / alfa * (np.exp(-alfa * (d - s)) - np.exp(-alfa * d))
-            + b / beta * (np.exp(-beta * (d - s)) - np.exp(-beta * d)))
+        c += velocita * (a / alfa * (np.exp(-alfa * (d - s)) - np.exp(-alfa * d))
+                         + b / beta * (np.exp(-beta * (d - s)) - np.exp(-beta * d)))
     return c
 
 

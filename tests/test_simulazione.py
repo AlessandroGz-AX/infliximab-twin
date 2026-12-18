@@ -90,6 +90,16 @@ def test_formula_esatta_uguale_a_integrazione_numerica():
     assert np.allclose(esatta, attesa, rtol=1e-6, atol=1e-8)
 
 
+def test_concentrazione_per_molti_pazienti_uguale_a_uno_alla_volta():
+    dosi = sim.Schema().dosi(PESO)
+    tempi = np.linspace(0, 378, 300)
+    CL, V1 = np.array([0.2, 0.407, 0.9]), np.array([2.5, 3.29, 4.0])
+    insieme = sim.concentrazione_molti(tempi, CL, V1, 4.13, 7.14, dosi)
+    for riga, (cl, v1) in enumerate(zip(CL, V1)):
+        uno = sim.concentrazione(tempi, m.ParametriPK(CL=cl, V1=v1, V2=4.13, Q=7.14), dosi)
+        assert np.allclose(insieme[riga], uno, rtol=1e-12, atol=0)
+
+
 def test_area_sotto_la_curva_di_una_dose_uguale_dose_diviso_clearance():
     """Bilancio di massa: tutto il farmaco infuso viene eliminato (AUC = Dose/CL)."""
     dose = 385.0

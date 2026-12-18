@@ -135,6 +135,54 @@ def test_prelievo_prima_della_prima_infusione_rifiutato():
     assert len(app.info) == 0
 
 
+def test_il_confronto_usa_solo_i_livelli_disponibili_alla_settimana_del_cambio():
+    """
+    Il caso segnalato da un clinico che ha provato il prototipo: cambio anticipato alla settimana 6
+    con un prelievo fatto alla 14. La scelta alla settimana 6 non può usare
+    un prelievo che ancora non c'era: il confronto deve usare il modello di
+    popolazione (per il paziente tipico, 14 giorni sotto soglia dopo il cambio;
+    usando il prelievo basso della settimana 14 sarebbero molti di più).
+    """
+    app = avvia_app()
+    app.button(key="caso_dimostrativo").click().run()
+    app.number_input(key="settimana_cambio").set_value(6).run()
+    assert not app.exception
+    assert "0 su 1" in unisci_testo(app.caption)
+    righe = tabella_confronto(app)
+    assert righe.loc["Giorni sotto soglia dopo il cambio", "Schema attuale"] == "14"
+    # Con il cambio alla settimana 14 il prelievo di quel giorno è disponibile.
+    app.number_input(key="settimana_cambio").set_value(14).run()
+    assert "1 su 1" in unisci_testo(app.caption)
+    assert tabella_confronto(app).loc["Giorni sotto soglia dopo il cambio",
+                                      "Schema attuale"] == "81"
+
+
+def test_regola_dell_articolo_sui_non_dosabili_nell_app():
+    """Due non dosabili di fila tra la settimana 6 e la 14: il secondo è escluso."""
+    app = avvia_app()
+    app.checkbox(key="non_dosabile").check().run()
+    app.date_input(key="data_prelievo").set_value(date.today() - timedelta(weeks=12)).run()
+    app.button(key="aggiungi").click().run()  # settimana 12
+    app.date_input(key="data_prelievo").set_value(date.today() - timedelta(weeks=10)).run()
+    app.button(key="aggiungi").click().run()  # settimana 14
+    assert "1 livello non dosabile escluso come nell'articolo" in unisci_testo(app.caption)
+
+
+def test_intervallo_al_90_si_puo_nascondere():
+    app = avvia_app()
+    assert "intervallo al 90%" in unisci_testo(app.caption)
+    app.toggle(key="mostra_intervallo").set_value(False).run()
+    assert not app.exception
+    assert "intervallo al 90%" not in unisci_testo(app.caption)
+
+
+def test_tabella_del_confronto_con_l_intervallo_dell_ultima_valle():
+    app = avvia_app()
+    app.button(key="caso_dimostrativo").click().run()
+    ultima = tabella_confronto(app).loc["Ultima valle in µg/mL (intervallo al 90%)", "Alternativa B"]
+    assert ultima.startswith("7,93 (") and ultima.endswith("), sett. 54")
+
+
 def test_confronto_con_schemi_alternativi_senza_livelli_misurati():
     """Di default, dalla settimana 14: A = 10 mg/kg ogni 8, B = 5 mg/kg ogni 4."""
     app = avvia_app()

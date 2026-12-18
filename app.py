@@ -23,6 +23,7 @@ for _modulo in [nome for nome in sys.modules if nome == "gemello" or nome.starts
     del sys.modules[_modulo]
 
 from gemello import AVVERTENZA, LIMITI  # noqa: E402  (dopo la pulizia qui sopra)
+from gemello import incertezza
 from gemello import modello as m
 from gemello import simulazione as sim
 from gemello.grafici import grafico_concentrazione, grafico_confronto
@@ -37,7 +38,7 @@ PARTENZA = dict(
     peso=77.0, sesso="Uomo", albumina=4.1, anticorpi=False,
     mg_per_kg=5.0, induzione="0, 2, 6", intervallo=8, soglia=3.0,
     data_prima=OGGI - timedelta(weeks=24), data_prelievo=OGGI - timedelta(weeks=10),
-    valore_livello=1.0, non_dosabile=False, scala_log=True,
+    valore_livello=1.0, non_dosabile=False, scala_log=True, mostra_intervallo=True,
     confronta=False, settimana_cambio=14,
     dose_a=10.0, intervallo_a=8, dose_b=5.0, intervallo_b=4,
 )
@@ -210,6 +211,10 @@ with st.sidebar:
     scala_log = st.toggle("Scala logaritmica", key="scala_log",
                           help="Fa vedere bene sia i picchi dopo l'infusione sia i valori "
                                "minimi vicino alla soglia.")
+    mostra_intervallo = st.toggle("Intervallo al 90%", key="mostra_intervallo",
+                                  help="Fascia attorno alle curve: dove può stare la "
+                                       "concentrazione di questo paziente, data l'incertezza "
+                                       "sui suoi parametri.")
 
 try:
     settimane_induzione = leggi_settimane(testo_induzione)
@@ -251,6 +256,12 @@ else:
 
 settimane, concentrazioni = sim.curva(parametri, schema, peso)
 curva_prima = sim.curva(parametri_prima, schema, peso)[1] if misure else None
+# Intervallo al 90%: senza livelli misurati è la variabilità tra pazienti, con
+# i livelli è l'incertezza che resta dopo la stima (gemello/incertezza.py).
+campioni = incertezza.campioni_parametri(paziente, schema.dosi(peso), misure)
+banda = (incertezza.intervallo(paziente, schema, peso, campioni.eta,
+                               settimane * sim.GIORNI_PER_SETTIMANA)
+         if mostra_intervallo else None)
 attuale = riassunto(parametri, schema, peso, soglia)
 valli, prima_sotto, giorni_sotto = attuale["valli"], attuale["prima_sotto"], attuale["giorni_sotto"]
 
@@ -272,6 +283,11 @@ if misure:
     if stima.sotto_limite:
         st.caption("I livelli non dosabili sono usati come informazione \"sotto 0,1 µg/mL\" "
                    "(metodo M3).")
+    if stima.escluse:
+        st.caption(f"{len(stima.escluse)} "
+                   f"{'livello non dosabile escluso' if len(stima.escluse) == 1 else 'livelli non dosabili esclusi'} "
+                   "come nell'articolo (p. 1213): se più livelli sotto 0,1 µg/mL di fila "
+                   "cadono nello stesso intervallo tra due infusioni, si tiene solo il primo.")
 
 if prima_sotto is None:
     st.success(f"Con questo schema la concentrazione minima resta sempre sopra la soglia "
@@ -290,19 +306,33 @@ if valli:
     colonne[1].metric(f"Valle alla settimana {valli[-1][0]:g}",
                       f"{numero(valli[-1][1], 2)} µg/mL")
 colonne[2].metric("Giorni sotto soglia", f"{giorni_sotto:.0f}",
-                  help=f"Totale nelle {DURATA_SETTIMANE:g} settimane simulate.")
+                  help=f"Totale nelle {DURATA_SETTIMANE:g} settimane simulate. Descrive "
+                       "l'esposizione al farmaco, non i sintomi: il prototipo non collega "
+                       "la concentrazione alla risposta clinica.")
 colonne[3].metric("Emivita terminale", f"{numero(m.emivita_terminale_giorni(parametri))} giorni")
 
 st.subheader("Concentrazione nel sangue, prime 54 settimane")
 st.altair_chart(grafico_concentrazione(settimane, concentrazioni, valli, soglia,
                                        scala_log=scala_log, tema=tema_attuale(),
                                        durata_settimane=DURATA_SETTIMANE,
-                                       curva_prima=curva_prima, misure=punti_misurati),
+                                       curva_prima=curva_prima, misure=punti_misurati,
+                                       banda=banda),
                 width="stretch")
 st.caption("Ogni dente della curva è un'infusione di 2 ore. I punti tondi sono le "
            "concentrazioni minime (valli), subito prima dell'infusione successiva."
            + (" I rombi sono i livelli misurati; in grigio la previsione prima delle misure "
               "(modello di popolazione)." if misure else ""))
+if mostra_intervallo:
+    st.caption(
+        "La fascia azzurra è l'intervallo al 90%: dove può stare la concentrazione di questo "
+        "paziente, data l'incertezza sui suoi parametri. "
+        + ("Tiene conto dei livelli misurati e si stringe man mano che se ne aggiungono: "
+           "con un solo prelievo resta larga e può non essere centrata sulla curva blu, che "
+           "è la stima più probabile, non quella di mezzo. " if misure else
+           "Senza livelli misurati è larga, perché pazienti con le stesse caratteristiche "
+           "hanno curve molto diverse. ")
+        + "Nei test su 100 pazienti virtuali contiene il valore vero circa 9 volte su 10. "
+          "Non include l'errore di misura del singolo esame.")
 
 with st.expander("Tabella delle concentrazioni minime (valli)"):
     st.dataframe(pd.DataFrame({
@@ -317,8 +347,7 @@ with st.expander("Tabella delle concentrazioni minime (valli)"):
 # ---------------------------------------------------------------------
 st.subheader("Cosa succederebbe se...")
 st.caption("Confronta lo schema attuale con due alternative che partono dalla stessa "
-           "settimana. Il confronto usa la curva "
-           + ("aggiornata con i livelli misurati." if misure else "del modello di popolazione."))
+           "settimana, come una scelta fatta quel giorno.")
 if st.toggle("Confronta con schemi alternativi", key="confronta"):
     settimana_cambio = st.number_input("Le alternative partono dalla settimana", min_value=1,
                                        max_value=int(DURATA_SETTIMANE) - 1, step=1,
@@ -338,6 +367,23 @@ if st.toggle("Confronta con schemi alternativi", key="confronta"):
                                        max_value=16, step=1, key="intervallo_b")
 
     cambio = float(settimana_cambio)
+    # Per simulare la scelta fatta alla settimana del cambio si usano SOLO i livelli
+    # già disponibili quel giorno: un prelievo di quel giorno, fatto prima
+    # dell'infusione, conta come disponibile; quelli successivi no.
+    disponibili = [x for x in misure if x.giorno <= cambio * sim.GIORNI_PER_SETTIMANA]
+    parametri_confronto = (stima_map(paziente, schema.dosi(peso), disponibili).parametri
+                           if disponibili else parametri_prima)
+    campioni_confronto = incertezza.campioni_parametri(paziente, schema.dosi(peso), disponibili)
+    if misure:
+        st.caption(f"Per simulare la scelta che si poteva fare alla settimana {cambio:g}, il "
+                   "confronto usa solo i livelli già disponibili quel giorno: "
+                   f"{len(disponibili)} su {len(misure)}. Un prelievo fatto quel giorno prima "
+                   "dell'infusione conta come disponibile."
+                   + ("" if disponibili else " Senza livelli disponibili, il confronto usa il "
+                      "modello di popolazione."))
+    else:
+        st.caption("Nessun livello misurato: il confronto usa il modello di popolazione.")
+
     piani = {  # nome nella tabella -> (descrizione dello schema, piano di dosi)
         "Schema attuale": (dose_testo(mg_per_kg, intervallo), schema),
         "Alternativa A": (dose_testo(dose_a, intervallo_a),
@@ -345,12 +391,18 @@ if st.toggle("Confronta con schemi alternativi", key="confronta"):
         "Alternativa B": (dose_testo(dose_b, intervallo_b),
                           sim.SchemaConCambio(schema, cambio, dose_b, float(intervallo_b))),
     }
-    riassunti = {nome: riassunto(parametri, piano, peso, soglia, dopo_settimana=cambio)
+    riassunti = {nome: riassunto(parametri_confronto, piano, peso, soglia, dopo_settimana=cambio)
                  for nome, (_, piano) in piani.items()}
 
-    def colonna(descrizione: str, r: dict) -> list[str]:
-        ultima = (f"{numero(r['valli'][-1][1], 2)} µg/mL (sett. {r['valli'][-1][0]:g})"
-                  if r["valli"] else "-")
+    def colonna(descrizione: str, piano, r: dict) -> list[str]:
+        if r["valli"]:
+            settimana_ultima, valore_ultima = r["valli"][-1]
+            basso, alto = incertezza.intervallo(paziente, piano, peso, campioni_confronto.eta,
+                                                [settimana_ultima * sim.GIORNI_PER_SETTIMANA])
+            ultima = (f"{numero(valore_ultima, 2)} ({numero(basso[0], 2)}-"
+                      f"{numero(alto[0], 2)}), sett. {settimana_ultima:g}")
+        else:
+            ultima = "-"
         return [descrizione,
                 "Nessuna" if r["prima_sotto"] is None else f"Settimana {r['prima_sotto'][0]:g}",
                 f"{r['giorni_sotto']:.0f}", ultima,
@@ -358,29 +410,39 @@ if st.toggle("Confronta con schemi alternativi", key="confronta"):
 
     tabella = {"": [f"Schema dalla settimana {cambio:g}",
                     "Prima valle sotto soglia dopo il cambio",
-                    "Giorni sotto soglia dopo il cambio", "Ultima valle",
+                    "Giorni sotto soglia dopo il cambio",
+                    "Ultima valle in µg/mL (intervallo al 90%)",
                     f"Farmaco totale in {DURATA_SETTIMANE:g} settimane"]}
-    for nome, (descrizione, _) in piani.items():
-        tabella[nome] = colonna(descrizione, riassunti[nome])
+    for nome, (descrizione, piano) in piani.items():
+        tabella[nome] = colonna(descrizione, piano, riassunti[nome])
     st.dataframe(pd.DataFrame(tabella), hide_index=True)
 
     # Stessa griglia di tempi per le tre curve (servono gli istanti di tutti gli schemi).
-    tempi = np.unique(np.concatenate([sim.curva(parametri, piano, peso)[0]
+    tempi = np.unique(np.concatenate([sim.curva(parametri_confronto, piano, peso)[0]
                                       for _, piano in piani.values()]))
     giorni = tempi * sim.GIORNI_PER_SETTIMANA
-    curve = {f"{nome}: {descrizione}": sim.concentrazione(giorni, parametri, piano.dosi(peso))
+    curve = {f"{nome}: {descrizione}": sim.concentrazione(giorni, parametri_confronto,
+                                                          piano.dosi(peso))
              for nome, (descrizione, piano) in piani.items()}
+    bande = ({f"{nome}: {descrizione}": incertezza.intervallo(paziente, piano, peso,
+                                                             campioni_confronto.eta, giorni)
+              for nome, (descrizione, piano) in piani.items()} if mostra_intervallo else None)
     st.altair_chart(grafico_confronto(tempi, curve, soglia, scala_log=scala_log,
-                                      tema=tema_attuale(), durata_settimane=DURATA_SETTIMANE),
+                                      tema=tema_attuale(), durata_settimane=DURATA_SETTIMANE,
+                                      bande=bande),
                     width="stretch")
+    if mostra_intervallo:
+        st.caption("Le fasce sono gli intervalli al 90% dei tre schemi, calcolati con gli "
+                   "stessi livelli disponibili alla settimana del cambio.")
 
     if caso_dimostrativo_attivo():
         farmaco = f"{riassunti['Alternativa A']['dose_totale']:,.0f} mg".replace(",", ".")
         st.info(f"Caso dimostrativo: a parità di farmaco totale ({farmaco} in "
-                f"{DURATA_SETTIMANE:g} settimane), raddoppiare la dose ogni 8 settimane lascia "
-                "ancora il paziente sotto soglia prima di ogni infusione, mentre 5 mg/kg ogni "
-                "4 settimane lo mantiene sopra soglia dopo il cambio: è un paziente virtuale, "
-                "non un consiglio di terapia.", icon="💡")
+                f"{DURATA_SETTIMANE:g} settimane), secondo la stima più probabile raddoppiare "
+                "la dose ogni 8 settimane lascia ancora il paziente sotto soglia prima di ogni "
+                "infusione, mentre con 5 mg/kg ogni 4 settimane anche l'intervallo al 90% "
+                "resta sopra soglia dopo il cambio: è un paziente virtuale, non un consiglio "
+                "di terapia.", icon="💡")
 
 # ---------------------------------------------------------------------
 # Parametri del paziente e limiti

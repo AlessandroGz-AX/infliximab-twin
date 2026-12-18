@@ -54,9 +54,11 @@ Valori di controllo dati da Alessandro: CL 0,407 L/giorno, V1 3,29 L, V2 4,13 L,
 - [x] Passo 4: app Streamlit (`app.py`, `gemello/grafici.py`, `tests/test_app.py`)
 - [x] Passo 5: misure del paziente e schema alternativo (`app.py`, `SchemaConCambio` in `gemello/simulazione.py`, `grafico_confronto` in `gemello/grafici.py`)
 - [x] Passo 6: README finale e bilancio in 5 righe
+- [x] Dicembre 2026, correzioni dopo il parere di un gastroenterologo: dati disponibili alla data della scelta nel confronto, intervallo al 90% (`gemello/incertezza.py`, `tests/test_incertezza.py`), regola dell'articolo sui livelli sotto 0,1 (p. 1213), nota esposizione contro sintomi.
 
 ## Domande aperte
 1. **Numeri di Adedokun 2014 da verificare** sull'articolo originale. Il sito dell'editore blocca l'accesso automatico (controllo anti-robot): serve il PDF da Alessandro. Non aggirare i controlli anti-robot.
+2. **Collegamento con i sintomi** (proposto da un gastroenterologo): i giorni sotto soglia descrivono l'esposizione, non quando il paziente starà meglio. Serve un modello esposizione-risposta pubblicato, che Fasanmade non contiene. Scelta della fonte da fare con Alessandro: non inventare.
 
 ## Come Alessandro prova il prototipo
 - Lavora da iPad. Le parti senza interfaccia le vede su GitHub (pagina `docs/confronto_articolo.md` e segno verde dei test nella scheda Actions).
@@ -70,15 +72,22 @@ Valori di controllo dati da Alessandro: CL 0,407 L/giorno, V1 3,29 L, V2 4,13 L,
 - Test 3: emivita mediana sulla popolazione virtuale (articolo p. 1221) + livelli di Adedokun 2014. Margini fissati prima dei risultati: mediana 14 ± 1 giorno, quartili ± 1,5 giorni, livelli tra le mediane dei due gruppi.
 - Albumina in g/dL, come nell'articolo (41 g/L = 4,1 g/dL).
 - Stima bayesiana: massima a posteriori su eta_CL ed eta_V1. La funzione obiettivo comprende il termine ln(varianza), perché con l'errore combinato la varianza dipende dalla previsione. Ricerca con Nelder-Mead da 3 punti di partenza.
-- **Livelli sotto 0,1 µg/mL: metodo M3** (Beal 2001), scelto da Alessandro (opzione A). È dichiarato in `gemello.LIMITI` perché non viene dall'articolo.
+- **Livelli sotto 0,1 µg/mL.** Prima si applica la regola dell'articolo (p. 1213): più livelli adiacenti sotto il limite nello stesso intervallo tra infusioni, si tiene il primo e si escludono i successivi (`misure_secondo_articolo` in `gemello/stima.py`). Poi quello tenuto entra con il **metodo M3** (Beal 2001), scelto da Alessandro (opzione A), perché l'articolo cita un "metodo di imputazione" senza descriverlo (p. 1220). Non scrivere mai che l'articolo "non dice come li ha trattati": la regola di p. 1213 c'è.
+- **Intervallo al 90%** (`gemello/incertezza.py`):
+  - parametri plausibili del paziente col campionamento per importanza: proposta 50/50 tra una t di Student (4 gradi di libertà) centrata sulla stima, con covarianza da 2/curvatura, e la variabilità della Tabella 3; 20.000 proposte, 500 campioni, seme fisso;
+  - senza livelli, si campiona direttamente dalla variabilità tra pazienti;
+  - la fascia va dal 5° al 95° percentile delle curve. Riguarda la concentrazione del paziente e non include l'errore di misura del singolo esame (dichiarato nei limiti);
+  - verificato contro un calcolo esatto su griglia e con la copertura sui 100 pazienti virtuali, margine fissato prima: 82-97 su 100.
+- **Confronto tra schemi: solo dati disponibili alla data della scelta.** La stima del confronto usa solo i livelli prelevati entro il giorno del cambio, compreso il prelievo pre-infusione di quel giorno. Il grafico principale usa invece tutti i livelli.
+- I giorni sotto soglia descrivono l'esposizione, non i sintomi: è scritto nell'aiuto del riquadro e nei limiti.
 - **Errore sistematico con una sola valle:** si tiene la massima a posteriori standard, con il termine ln(varianza). Con un solo prelievo sovrastima la clearance di circa il 6% (+2,3% senza quel termine); il limite è dichiarato in `gemello.LIMITI`. Nel test 4 il margine resta al 5% fissato prima dei risultati: per un solo prelievo il test è un difetto noto (`xfail(strict=True)`), per decisione di Alessandro.
 - Test 4: 100 pazienti virtuali, tre modi di fare i prelievi (una valle, due valli, prelievi ACT 1). Misure: errore medio assoluto su CL e V1, errore mediano sulla valle della settimana 54 (la media è falsata dalle valli quasi a zero), errore sistematico come media geometrica dei rapporti, % di pazienti dal lato giusto della soglia di 3 µg/mL. Margini fissati prima dei risultati (vedi `tests/test_stima.py`).
 - I test girano su GitHub Actions a ogni modifica di `main` (`.github/workflows/test.yml`).
 - App: dati nella barra laterale, avvertenza in rosso in cima, risultato principale in parole, 4 riquadri numerici, grafico Altair (scala logaritmica di default, soglia tratteggiata con etichetta a sinistra, valli sotto soglia in rosso con legenda, mirino al tocco), tabella delle valli e limiti in fondo, sempre visibili. I test dell'app usano `streamlit.testing.v1.AppTest` e controllano che avvertenza e limiti compaiano.
 - Livelli misurati (passo 5): si inseriscono nella barra laterale per data, partendo dalla data della prima infusione. Un prelievo nel giorno di un'infusione vale come fatto prima dell'infusione. "Non dosabile" vale come livello sotto 0,1 (metodo M3). Si assume che le infusioni seguano lo schema (dichiarato nei limiti). Con livelli presenti, il grafico principale mostra la curva prima (grigia) e dopo (blu) e i livelli misurati come rombi; messaggi e riquadri usano la curva aggiornata. Accanto ai risultati della stima c'è la nota "verificata solo su pazienti virtuali" con l'errore medio (`ERRORE_CL_DICHIARATO` in `gemello/verifica_stima.py`, controllato da un test).
-- Schema alternativo (passo 5): confronto tra lo schema attuale e due alternative (A e B) che partono dalla stessa settimana (`SchemaConCambio`). Il confronto usa i parametri aggiornati, se ci sono livelli misurati. Nella tabella "prima valle sotto soglia" e "giorni sotto soglia" contano solo il tempo dopo il cambio; "ultima valle" e "farmaco totale" riguardano tutte le 54 settimane. Colori blu, arancione e verde acqua verificati con lo script di validazione della skill dataviz.
+- Schema alternativo (passo 5): confronto tra lo schema attuale e due alternative (A e B) che partono dalla stessa settimana (`SchemaConCambio`). Il confronto usa i parametri stimati con i soli livelli disponibili alla settimana del cambio. Nella tabella "prima valle sotto soglia" e "giorni sotto soglia" contano solo il tempo dopo il cambio; "ultima valle" e "farmaco totale" riguardano tutte le 54 settimane. Colori blu, arancione e verde acqua verificati con lo script di validazione della skill dataviz.
 - Pulsante "Caso dimostrativo" (in cima alla pagina): riporta tutti i campi ai valori di partenza, mette una valle di 1,2 µg/mL alla settimana 14 e attiva il confronto dalla settimana 14 tra 10 mg/kg ogni 8 settimane e 5 mg/kg ogni 4 (stessi 5.005 mg di farmaco). Sotto il confronto compare una frase che spiega cosa si vede, ricordando che è un paziente virtuale e non un consiglio di terapia; la frase sparisce se si cambia un dato. Tutti i campi hanno una chiave e prendono i valori di partenza da `PARTENZA` in `app.py`.
-- Con Streamlit in esecuzione, le modifiche ai moduli in `gemello/` richiedono di riavviare il server per vederle.
+- `app.py` toglie dalla memoria i moduli di `gemello` a ogni esecuzione. Così, dopo un aggiornamento su GitHub, Streamlit Cloud non mescola versioni vecchie e nuove: era la causa dell'"ImportError" di novembre 2026. Non togliere quel blocco.
 
 ## Mappa del codice
 - `app.py`: l'app Streamlit (`streamlit run app.py`).
@@ -89,7 +98,8 @@ Valori di controllo dati da Alessandro: CL 0,407 L/giorno, V1 3,29 L, V2 4,13 L,
 - `gemello/simulazione.py`: schema di terapia, concentrazione con la formula esatta, valli, periodi sotto soglia.
 - `gemello/popolazione.py`: popolazione virtuale simile alla Tabella 2 (solo per i controlli).
 - `gemello/validazione.py`: test 3, confronto con valori osservati (`python -m gemello.validazione`).
-- `gemello/stima.py`: stima bayesiana (massima a posteriori) dai livelli misurati.
+- `gemello/stima.py`: stima bayesiana (massima a posteriori) dai livelli misurati, regola dell'articolo sui livelli sotto 0,1.
+- `gemello/incertezza.py`: intervallo al 90% (campionamento dei parametri plausibili, fasce attorno alle curve).
 - `gemello/verifica_stima.py`: test 4, simulazione e stima (`python -m gemello.verifica_stima`).
 - `gemello/confronto_articolo.py`: tabella articolo contro modello (`python -m gemello.confronto_articolo`).
 - `gemello/documentazione.py`: rigenera le parti automatiche di README e docs (`python -m gemello.documentazione`).

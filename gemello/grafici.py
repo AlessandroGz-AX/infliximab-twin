@@ -96,12 +96,14 @@ def _mirino(dati_larghi: pd.DataFrame, x, colonne: dict[str, str], c: dict) -> l
 def grafico_concentrazione(settimane, concentrazioni, valli, soglia: float,
                            scala_log: bool = True, tema: str = "chiaro",
                            durata_settimane: float = 54.0, curva_prima=None,
-                           misure=None) -> alt.LayerChart:
+                           misure=None, banda=None) -> alt.LayerChart:
     """
     Curva della concentrazione nel tempo, con soglia e valli evidenziate.
     Se ci sono livelli misurati: `curva_prima` è la curva del modello di
     popolazione (in grigio) e `misure` è un elenco di
     (settimana, valore, non_dosabile) disegnato come punti.
+    `banda` = (limite basso, limite alto) dell'intervallo al 90% della curva
+    attuale, disegnato come fascia tenue dello stesso colore.
     """
     c = COLORI[tema]
     misure = misure or []
@@ -110,6 +112,8 @@ def grafico_concentrazione(settimane, concentrazioni, valli, soglia: float,
     larghi = pd.DataFrame({"Settimana": settimane, "Attuale": concentrazioni})
     if con_misure:
         larghi["Prima"] = curva_prima
+    if banda is not None:
+        larghi["Basso"], larghi["Alto"] = banda
     if scala_log:  # in scala logaritmica lo zero non esiste
         larghi = larghi[larghi["Attuale"] > 0]
 
@@ -124,8 +128,12 @@ def grafico_concentrazione(settimane, concentrazioni, valli, soglia: float,
                             for v, nd in zip(dati_misure["Valore"], dati_misure["Non dosabile"])]
 
     valori_bassi = list(dati_valli["Concentrazione"]) + [soglia] + list(dati_misure["Mostrato"])
-    massimo = max([float(np.max(concentrazioni))] + list(dati_misure["Mostrato"])) * 1.3
-    x, assi_y = _assi(valori_bassi, massimo, scala_log, durata_settimane)
+    valori_alti = [float(np.max(concentrazioni))] + list(dati_misure["Mostrato"])
+    if banda is not None:  # l'asse deve contenere anche la fascia
+        dopo_inizio = larghi[larghi["Settimana"] > 1]
+        valori_bassi.append(float(dopo_inizio["Basso"].min()))
+        valori_alti.append(float(larghi["Alto"].max()))
+    x, assi_y = _assi(valori_bassi, max(valori_alti) * 1.3, scala_log, durata_settimane)
 
     # Curve: in grigio la previsione prima delle misure, in blu quella attuale.
     nomi = [ETICHETTA_PRIMA, ETICHETTA_DOPO] if con_misure else [ETICHETTA_SOLO_MODELLO]
@@ -134,6 +142,10 @@ def grafico_concentrazione(settimane, concentrazioni, valli, soglia: float,
     legenda = (alt.Legend(title=None, orient="top", direction="vertical", labelLimit=260)
                if con_misure else None)
     strati = []
+    if banda is not None:  # la fascia va sotto tutte le linee
+        strati.append(alt.Chart(larghi).mark_area(opacity=0.15, color=c["curva"],
+                                                  clip=True).encode(
+            x=x, y=_y("Basso", assi_y), y2="Alto:Q"))
     if con_misure:
         strati.append(alt.Chart(larghi.assign(Curva=ETICHETTA_PRIMA)).mark_line(
             strokeWidth=2, strokeCap="round", strokeJoin="round").encode(
@@ -171,17 +183,23 @@ def grafico_concentrazione(settimane, concentrazioni, valli, soglia: float,
 
     colonne = ({"Attuale": "Dopo le misure (µg/mL)", "Prima": "Prima delle misure (µg/mL)"}
                if con_misure else {"Attuale": "Concentrazione (µg/mL)"})
+    if banda is not None:
+        colonne.update({"Basso": "Intervallo al 90%, da (µg/mL)",
+                        "Alto": "Intervallo al 90%, a (µg/mL)"})
     strati += _mirino(larghi, x, colonne, c)
 
     return alt.layer(*strati).properties(height=420).configure(locale=LOCALE_ITALIANO)
 
 
 def grafico_confronto(settimane, curve: dict, soglia: float, scala_log: bool = True,
-                      tema: str = "chiaro", durata_settimane: float = 54.0) -> alt.LayerChart:
+                      tema: str = "chiaro", durata_settimane: float = 54.0,
+                      bande: dict | None = None) -> alt.LayerChart:
     """
     Confronto tra schemi di terapia (fino a tre curve), stessa soglia.
     `curve` = {nome nella legenda: concentrazioni}, nell'ordine: schema
     attuale (blu), prima alternativa (arancione), seconda (verde acqua).
+    `bande` = {stesso nome: (limite basso, limite alto)} dell'intervallo al 90%,
+    disegnato come fascia tenue del colore della curva.
     """
     c = COLORI[tema]
     nomi = list(curve)
@@ -189,20 +207,30 @@ def grafico_confronto(settimane, curve: dict, soglia: float, scala_log: bool = T
     colonne = [f"c{i}" for i in range(len(nomi))]
     larghi = pd.DataFrame({"Settimana": settimane,
                            **{col: curve[nome] for col, nome in zip(colonne, nomi)}})
+    if bande:
+        for col, nome in zip(colonne, nomi):
+            larghi[f"{col}_basso"], larghi[f"{col}_alto"] = bande[nome]
     if scala_log:
         larghi = larghi[(larghi[colonne] > 0).all(axis=1)]
 
     # Il minimo delle curve, a parte i primi istanti, è vicino alle valli.
     dopo_inizio = larghi[larghi["Settimana"] > 1]
-    valori_bassi = [float(dopo_inizio[col].min()) for col in colonne] + [soglia]
-    massimo = float(larghi[colonne].to_numpy().max()) * 1.3
+    da_mostrare = colonne + ([f"{col}_basso" for col in colonne] if bande else [])
+    valori_bassi = [float(dopo_inizio[col].min()) for col in da_mostrare] + [soglia]
+    alti = colonne + ([f"{col}_alto" for col in colonne] if bande else [])
+    massimo = float(larghi[alti].to_numpy().max()) * 1.3
     x, assi_y = _assi(valori_bassi, massimo, scala_log, durata_settimane)
 
     scala_colori = alt.Scale(domain=nomi, range=colori)
     legenda = alt.Legend(title=None, orient="top", direction="vertical", labelLimit=320)
+    strati = []
+    if bande:  # le fasce vanno sotto tutte le linee
+        strati += [alt.Chart(larghi).mark_area(opacity=0.10, color=colore, clip=True).encode(
+                       x=x, y=_y(f"{col}_basso", assi_y), y2=f"{col}_alto:Q")
+                   for col, colore in zip(colonne, colori)]
     # Si disegna dall'ultima alla prima: fino al cambio le curve coincidono e il
     # tratto comune resta del colore dello schema attuale.
-    strati = [
+    strati += [
         alt.Chart(larghi.assign(Curva=nome)).mark_line(
             strokeWidth=2, strokeCap="round", strokeJoin="round").encode(
             x=x, y=_y(col, assi_y),

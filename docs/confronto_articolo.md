@@ -31,9 +31,11 @@ Le parti tra i segnaposto si rigenerano dal codice con `python -m gemello.docume
 - Il modello viene da adulti (18-81 anni) con colite ulcerosa da moderata a grave, trattati negli studi ACT 1 e ACT 2 con 5 o 10 mg/kg: non vale automaticamente per altre malattie, per i bambini o per altri dosaggi.
 - Gli anticorpi anti-infliximab sono un sì/no valido per tutta la terapia, come nell'articolo, non dal momento in cui compaiono.
 - Peso e albumina sono i valori di partenza e restano costanti per tutta la simulazione, come nell'articolo.
-- I livelli sotto 0,1 µg/mL (il limite di quantificazione dello studio) entrano nella stima bayesiana come informazione "sotto 0,1" con il metodo M3 (Beal 2001), lo standard in farmacometria. È una scelta nostra: l'articolo non dice come li ha trattati.
+- Livelli sotto 0,1 µg/mL (il limite di quantificazione dello studio): come nell'articolo (p. 1213), se più livelli adiacenti sotto il limite cadono nello stesso intervallo tra due infusioni si tiene il primo e si escludono i successivi. L'articolo non descrive invece come abbia usato nel calcolo il livello tenuto (parla di un "metodo di imputazione", p. 1220): noi lo usiamo come informazione "sotto 0,1" con il metodo M3 (Beal 2001), lo standard in farmacometria.
 - Con un solo livello misurato la stima bayesiana tende a sovrastimare la clearance (in media di circa il 6% nei test su 100 pazienti virtuali), quindi a prevedere valli un po' più basse del vero. Con più livelli l'effetto cala: circa 3% con due, circa 1% con tredici.
 - Per aggiornare la curva con i livelli misurati si assume che le infusioni siano state fatte esattamente come nello schema di terapia indicato.
+- L'intervallo al 90% riflette l'incertezza sui parametri del paziente (variabilità tra pazienti e livelli misurati); non include l'errore di misura del singolo esame. È verificato solo su pazienti virtuali generati dallo stesso modello: controlla il calcolo, non quanto il modello somigli ai pazienti reali.
+- I giorni sotto soglia descrivono l'esposizione al farmaco, non l'andamento dei sintomi: il prototipo non collega la concentrazione alla risposta clinica, perché l'articolo non contiene un modello che leghi l'una all'altra.
 <!-- fine limiti -->
 
 ## Punti che l'articolo non chiarisce, e come li abbiamo risolti
@@ -48,6 +50,12 @@ Le parti tra i segnaposto si rigenerano dal codice con `python -m gemello.docume
 2. **Concentrazioni in numeri per il Test 3.** L'articolo non riporta concentrazioni osservate o simulate in forma di numeri. Ci sono solo grafici: la Fig. 7 mostra 4 pazienti rappresentativi, senza i loro parametri individuali. Per il Test 3 usiamo quindi:
    - l'emivita mediana calcolata sui singoli pazienti (circa 14 giorni, intervallo interquartile 10,4-17,8, p. 1221);
    - i livelli misurati negli stessi studi ACT 1 e 2 riportati da Adedokun et al., Gastroenterology 2014 (doi 10.1053/j.gastro.2014.08.035), indicati da Alessandro. **Questi numeri sono ancora da verificare sull'articolo originale**: il sito dell'editore blocca l'accesso automatico.
+
+3. **Livelli sotto 0,1 µg/mL (limite di quantificazione).** Una versione precedente diceva, sbagliando, che l'articolo non spiega come li ha trattati. L'articolo dice due cose:
+   - **cosa tiene** (p. 1213): *"when there were multiple adjacent infliximab concentrations less than LLOQ in a profile within a single dose interval, the first LLOQ was retained while the other (trailing) LLOQ(s) was excluded from the analysis"*. Cioè, se più livelli consecutivi sotto il limite cadono nello stesso intervallo tra due infusioni, si tiene il primo e si escludono i successivi;
+   - **come usa quello tenuto:** non lo descrive. A p. 1220 parla di un "imputation method used to handle these values" senza dire quale.
+
+   **Come l'abbiamo risolto:** la regola di p. 1213 è applicata così com'è (`misure_secondo_articolo` in `gemello/stima.py`). Il livello tenuto entra con il metodo M3 (Beal 2001), scelta nostra e dichiarata.
 
 ## Test 3: risultati
 
@@ -95,6 +103,31 @@ Come leggerli:
 - **Clearance (CL).** È il parametro che decide le valli, e la stima la ritrova bene già con un solo livello misurato.
 - **V1.** Con sole valli cambia poco: le valli contengono poca informazione su V1 e la stima resta vicina al valore tipico, che è il comportamento corretto di una stima bayesiana. Per stimare V1 servono livelli presi subito dopo l'infusione.
 - **Rumore.** Il rumore del modello è alto (errore proporzionale 40,3%, Tabella 3): ogni singolo livello ha una grande incertezza, ed è il motivo principale degli errori che restano.
-- **Livelli sotto 0,1 µg/mL.** Entrano nella stima con il metodo M3 (vedi i limiti). Una valle non dosabile fa salire la clearance stimata, come deve.
+- **Livelli sotto 0,1 µg/mL.** Si applica la regola dell'articolo (p. 1213) e quelli tenuti entrano nella stima con il metodo M3 (vedi i limiti). Una valle non dosabile fa salire la clearance stimata, come deve.
 - **Errore sistematico con una sola valle.** La stima sovrastima la clearance in media del 5,8%, oltre il margine del 5% che avevamo fissato, quindi prevede valli un po' più basse del vero. Non dipende dal metodo M3: c'è anche nei pazienti con valle dosabile (+5,9%). Viene dal termine ln(varianza) della stima standard, la stessa delle stime individuali FOCE-I dell'articolo. Senza quel termine scenderebbe a +2,3%, con lo stesso errore medio. Con due valli scende a +2,9% e con i prelievi ACT 1 a +1,3%. **Decisione di Alessandro:** si tiene il metodo standard e il limite è dichiarato. Il margine resta al 5% fissato prima dei risultati, e il test con un solo prelievo è segnato come **difetto noto** (in gergo "xfail strict"): fallisce come previsto, e se un giorno passasse il test lo segnalerebbe.
 - **Margini.** Sono stati fissati prima dei risultati: CL entro il 20% con una valle; entro il 15% con due valli, e almeno dimezzato rispetto a senza misure; entro il 10% con i prelievi ACT 1. V1 entro il 15% con i prelievi ACT 1. Errore sistematico entro ±5%. Mai peggio del modello senza misure.
+
+## Intervallo al 90%: contiene davvero il valore vero 9 volte su 10?
+
+L'app mostra una fascia al 90% attorno alle curve. Senza livelli misurati la fascia riflette la variabilità tra pazienti della Tabella 3; con i livelli, l'incertezza che resta sui parametri del paziente. I parametri plausibili si ottengono con il campionamento per importanza: dettagli in `gemello/incertezza.py`.
+
+Due controlli:
+- **Calcolo corretto.** Su tre casi (una valle bassa, una non dosabile, due valli alte) media e deviazione standard dei parametri campionati coincidono con un calcolo esatto su una griglia fitta.
+- **Copertura.** Sugli stessi 100 pazienti virtuali del test 4 si guarda quante volte l'intervallo della valle della settimana 54 contiene il valore vero. Margine fissato prima dei risultati: tra 82 e 97 su 100, cioè 90 più o meno l'oscillazione casuale attesa con 100 pazienti. Si rigenera con `python -m gemello.documentazione`.
+
+<!-- inizio copertura -->
+100 pazienti virtuali, schema 5 mg/kg alle settimane 0, 2, 6 e poi ogni 8: quante volte l'intervallo al 90% della valle della settimana 54 contiene il valore vero. Se l'intervallo è costruito bene, circa 90 volte su 100.
+
+| Prelievi | Intervallo che contiene il valore vero |
+|---|---|
+| Nessuna misura (solo variabilità tra pazienti) | 93 su 100 |
+| Una valle (settimana 14) | 93 su 100 |
+| Due valli (settimane 14 e 22) | 86 su 100 |
+| Prelievi dello studio ACT 1 (13) | 88 su 100 |
+<!-- fine copertura -->
+
+La verifica usa pazienti virtuali generati dallo stesso modello. Dice quindi che l'intervallo è calcolato bene, non che il modello descriva bene i pazienti reali: per quello servono dati di pazienti reali.
+
+## Il confronto tra schemi usa solo i dati disponibili alla data della scelta
+
+Nella sezione "Cosa succederebbe se..." le alternative partono da una settimana scelta. Per simulare la decisione che si poteva prendere quel giorno, la stima usa solo i livelli prelevati fino a quel giorno compreso: un prelievo fatto quel giorno prima dell'infusione conta come disponibile. Una versione precedente usava anche i prelievi successivi (per esempio una valle della settimana 14 con un cambio alla settimana 6), e non era corretto.

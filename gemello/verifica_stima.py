@@ -27,6 +27,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from gemello import incertezza
 from gemello import modello as m
 from gemello import popolazione
 from gemello import simulazione as sim
@@ -87,25 +88,33 @@ class Risultato:
     misure_sotto_limite: int  # "sotto 0,1 µg/mL", usate con il metodo M3
 
 
-@lru_cache(maxsize=8)  # i test e il rapporto riusano gli stessi risultati
-def esegui(disegno: str, n: int = N_PAZIENTI) -> Risultato:
+def pazienti_virtuali(disegno: str, n: int = N_PAZIENTI):
+    """
+    I pazienti virtuali con le loro misure simulate, sempre gli stessi (semi
+    fissi): per ognuno (caratteristiche, parametri veri, infusioni, misure).
+    """
     rng = np.random.default_rng(SEME_RUMORE)
     giorni = np.array(DISEGNI[disegno])
+    for paziente, eta_cl, eta_v1 in popolazione.genera(n, SEME_POPOLAZIONE):
+        veri = m.parametri_individuali(paziente, eta_cl, eta_v1)
+        dosi = SCHEMA.dosi(paziente.peso_kg)
+        senza_rumore = sim.concentrazione(giorni, veri, dosi)
+        misurati = (senza_rumore * (1 + rng.normal(0, m.SIGMA_PROPORZIONALE, len(giorni)))
+                    + rng.normal(0, m.SIGMA_ADDITIVO, len(giorni)))
+        yield paziente, veri, dosi, [Misura(g, v) for g, v in zip(giorni, misurati)]
+
+
+@lru_cache(maxsize=8)  # i test e il rapporto riusano gli stessi risultati
+def esegui(disegno: str, n: int = N_PAZIENTI) -> Risultato:
     giorno_previsione = SETTIMANA_PREVISIONE * 7.0
     err = {k: [] for k in ("cl_pop", "cl", "v1_pop", "v1", "valle_pop", "valle")}
     lato_giusto = {"pop": [], "stima": []}
     totali = sotto_limite = 0
 
-    for paziente, eta_cl, eta_v1 in popolazione.genera(n, SEME_POPOLAZIONE):
-        veri = m.parametri_individuali(paziente, eta_cl, eta_v1)
+    for paziente, veri, dosi, misure in pazienti_virtuali(disegno, n):
         tipici = m.parametri_tipici(paziente)
-        dosi = SCHEMA.dosi(paziente.peso_kg)
-
-        senza_rumore = sim.concentrazione(giorni, veri, dosi)
-        misurati = (senza_rumore * (1 + rng.normal(0, m.SIGMA_PROPORZIONALE, len(giorni)))
-                    + rng.normal(0, m.SIGMA_ADDITIVO, len(giorni)))
-        stima = stima_map(paziente, dosi, [Misura(g, v) for g, v in zip(giorni, misurati)])
-        totali += len(giorni)
+        stima = stima_map(paziente, dosi, misure)
+        totali += len(misure)
         sotto_limite += len(stima.sotto_limite)
 
         def valle(parametri):
@@ -141,6 +150,46 @@ def esegui(disegno: str, n: int = N_PAZIENTI) -> Risultato:
                      medio("v1_pop"), medio("v1"), sistematico("v1"),
                      mediano("valle_pop"), mediano("valle"),
                      percentuale("pop"), percentuale("stima"), totali, sotto_limite)
+
+
+SENZA_MISURE = "Nessuna misura (solo variabilità tra pazienti)"
+
+
+@lru_cache(maxsize=8)
+def copertura(disegno: str, n: int = N_PAZIENTI) -> float:
+    """
+    Verifica dell'intervallo al 90%: in quale percentuale di pazienti virtuali
+    l'intervallo della valle della settimana 54 contiene il valore vero?
+    Se l'intervallo è costruito bene, circa il 90%.
+    """
+    giorno = SETTIMANA_PREVISIONE * 7.0
+    dentro = []
+    # Senza misure: stessi pazienti del primo modo di fare i prelievi, misure ignorate.
+    fonte = next(iter(DISEGNI)) if disegno == SENZA_MISURE else disegno
+    for paziente, veri, dosi, misure in pazienti_virtuali(fonte, n):
+        if disegno == SENZA_MISURE:
+            misure = []
+        campioni = incertezza.campioni_parametri(paziente, dosi, misure)
+        basso, alto = incertezza.intervallo(paziente, SCHEMA, paziente.peso_kg,
+                                            campioni.eta, [giorno])
+        vero = sim.concentrazione(giorno, veri, dosi)[0]
+        dentro.append(bool(basso[0] <= vero <= alto[0]))
+    return float(np.mean(dentro) * 100)
+
+
+def rapporto_copertura() -> str:
+    """Tabella della verifica dell'intervallo al 90%, in formato Markdown."""
+    righe = [
+        f"{N_PAZIENTI} pazienti virtuali, schema 5 mg/kg alle settimane 0, 2, 6 e poi ogni 8: "
+        "quante volte l'intervallo al 90% della valle della settimana 54 contiene il "
+        "valore vero. Se l'intervallo è costruito bene, circa 90 volte su 100.",
+        "",
+        "| Prelievi | Intervallo che contiene il valore vero |",
+        "|---|---|",
+    ]
+    for disegno in [SENZA_MISURE, *DISEGNI]:
+        righe.append(f"| {disegno} | {copertura(disegno):.0f} su {N_PAZIENTI} |")
+    return "\n".join(righe)
 
 
 def rapporto() -> str:

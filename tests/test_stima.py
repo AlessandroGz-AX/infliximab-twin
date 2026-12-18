@@ -11,7 +11,8 @@ from scipy.stats import norm
 from gemello import modello as m
 from gemello import simulazione as sim
 from gemello import verifica_stima as vs
-from gemello.stima import Misura, funzione_obiettivo, stima_map
+from gemello.stima import (Misura, funzione_obiettivo, funzione_obiettivo_molti,
+                           misure_secondo_articolo, stima_map)
 
 PAZIENTE = m.PAZIENTE_TIPICO
 DOSI = sim.Schema().dosi(PAZIENTE.peso_kg)
@@ -59,6 +60,38 @@ def test_valle_bassa_alza_la_clearance_valle_alta_la_abbassa():
     bassa = stima_map(PAZIENTE, DOSI, [Misura(GIORNO_VALLE_14, attesa / 3)])
     alta = stima_map(PAZIENTE, DOSI, [Misura(GIORNO_VALLE_14, attesa * 3)])
     assert bassa.parametri.CL > 0.407 > alta.parametri.CL
+
+
+def test_regola_dell_articolo_sui_livelli_sotto_0_1():
+    """
+    p. 1213: più livelli adiacenti sotto il limite nello stesso intervallo tra
+    infusioni -> si tiene il primo, si escludono i successivi.
+    """
+    # Due non dosabili consecutivi nell'intervallo tra la settimana 6 e la 14:
+    # il secondo (la valle della settimana 14) è escluso.
+    a, b = Misura(10 * 7.0, 0.0), Misura(14 * 7.0, 0.0)
+    tenute, escluse = misure_secondo_articolo([b, a], DOSI)  # anche fuori ordine
+    assert tenute == (a,) and escluse == (b,)
+    # In intervalli diversi si tengono entrambi (la valle della 22 sta nell'intervallo 14-22).
+    c = Misura(22 * 7.0, 0.0)
+    assert misure_secondo_articolo([b, c], DOSI) == ((b, c), ())
+    # Con un livello dosabile in mezzo non sono "adiacenti": si tengono tutti.
+    in_mezzo = Misura(12 * 7.0, 2.0)
+    assert misure_secondo_articolo([a, in_mezzo, b], DOSI) == ((a, in_mezzo, b), ())
+    # Tre di fila: si tiene solo il primo.
+    terza = Misura(13 * 7.0, 0.0)
+    assert misure_secondo_articolo([a, terza, b], DOSI) == ((a,), (terza, b))
+    # La stima usa solo quelle tenute e dice quali ha escluso.
+    stima = stima_map(PAZIENTE, DOSI, [a, b])
+    assert stima.misure == (a,) and stima.escluse == (b,)
+
+
+def test_funzione_obiettivo_per_molte_coppie_uguale_a_una_alla_volta():
+    misure = [Misura(GIORNO_VALLE_14, 1.2), Misura(30 * 7.0, 0.05)]
+    coppie = np.array([[0.0, 0.0], [0.4, -0.2], [-0.7, 0.3]])
+    insieme = funzione_obiettivo_molti(coppie, PAZIENTE, DOSI, misure)
+    una_alla_volta = [funzione_obiettivo(c, PAZIENTE, DOSI, misure) for c in coppie]
+    assert np.allclose(insieme, una_alla_volta, rtol=1e-12)
 
 
 def test_la_stima_trova_il_vero_minimo():
